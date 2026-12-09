@@ -1,53 +1,43 @@
-"""Отрисовка поля и покадровой анимации на Canvas."""
-
+"""Отрисовка поля и анимации средствами Pygame."""
 from itertools import product
 from math import cos, sin, tau
 from pathlib import Path
 from random import Random
-from tkinter import Canvas, PhotoImage
 
+import pygame
 import settings as cfg
 from model import Asteroid, Body, Game, Ship
 
 
 class View:
-    """Рисует неподвижные звёзды и изменяемые элементы арены."""
-
-    def __init__(self, canvas: Canvas) -> None:
-        """Загрузить изображения и подготовить фон."""
-        self.canvas = canvas
+    def __init__(self, screen):
+        self.screen = screen
         assets = Path(__file__).with_name("assets")
-        self.tile = PhotoImage(master=canvas, file=str(assets / "parallax.png"))
-        sheet = PhotoImage(master=canvas, file=str(assets / "explosion.png"))
-        self.frames = []
+        self.tile = pygame.image.load(str(assets / "parallax.png")).convert_alpha()
+        sheet = pygame.image.load(str(assets / "explosion.png")).convert_alpha()
         size = cfg.EXPLOSION_FRAME_SIZE
-        for index in range(cfg.EXPLOSION_FRAMES):
-            frame = PhotoImage(master=canvas, width=size, height=size)
-            frame.tk.call(str(frame), "copy", str(sheet), "-from",
-                          index * size, 0, (index + 1) * size, size)
-            self.frames.append(frame)
-
+        self.frames = [
+            sheet.subsurface((i * size, 0, size, size)).copy()
+            for i in range(cfg.EXPLOSION_FRAMES)
+        ]
+        self.background = pygame.Surface((cfg.WIDTH, cfg.HEIGHT))
+        self.background.fill("#0a1422")
         rng = Random(34)
         for _ in range(125):
             x = rng.randrange(cfg.WIDTH)
             y = rng.randrange(cfg.HEIGHT)
             color = rng.choice(("#344968", "#4b6786", "#9bb6cb"))
-            canvas.create_line(x, y, x + 1, y, fill=color)
-        self.tiles = [
-            canvas.create_image(x, 0, anchor="nw", image=self.tile)
-            for x in (0, self.tile.width())
-        ]
+            pygame.draw.line(self.background, color, (x, y), (x + 1, y))
+        self.fonts = {}
 
     @staticmethod
-    def splash_box() -> tuple[int, int, int, int]:
-        """Вернуть границы кликабельной заставки."""
-        x, y = cfg.WIDTH // 2, cfg.HEIGHT // 2
-        w, h = cfg.SPLASH_WIDTH // 2, cfg.SPLASH_HEIGHT // 2
-        return x - w, y - h, x + w, y + h
+    def splash_box():
+        rect = pygame.Rect(0, 0, cfg.SPLASH_WIDTH, cfg.SPLASH_HEIGHT)
+        rect.center = (cfg.WIDTH // 2, cfg.HEIGHT // 2)
+        return rect
 
     @staticmethod
-    def _copies(x: float, y: float, radius: float):
-        """Перечислить центр и видимые копии возле швов."""
+    def _copies(x, y, radius):
         xs, ys = [x], [y]
         if x < radius:
             xs.append(x + cfg.WIDTH)
@@ -59,15 +49,12 @@ class View:
             ys.append(y - cfg.HEIGHT)
         return product(xs, ys)
 
-    def draw(self, game: Game, seconds: float) -> None:
-        """Перерисовать объекты и передвинуть фоновый слой."""
-        canvas = self.canvas
-        canvas.delete("frame")
-        tile_width = self.tile.width()
-        offset = (seconds * cfg.PARALLAX_SPEED) % tile_width
-        for index, item in enumerate(self.tiles):
-            canvas.coords(item, index * tile_width - offset, 0)
-
+    def draw(self, game: Game, seconds: float):
+        self.screen.blit(self.background, (0, 0))
+        width = self.tile.get_width()
+        offset = int(seconds * cfg.PARALLAX_SPEED) % width
+        for x in range(-offset, cfg.WIDTH, width):
+            self.screen.blit(self.tile, (x, 0))
         for rock in game.asteroids:
             self._rock(rock)
         for rocket in game.rockets:
@@ -75,105 +62,71 @@ class View:
         if game.ship is not None:
             self._ship(game.ship)
         for explosion in game.explosions:
-            index = min(
-                len(self.frames) - 1,
-                int(explosion.age / cfg.EXPLOSION_LIFE * len(self.frames)),
-            )
-            for x, y in self._copies(
-                explosion.x, explosion.y, cfg.EXPLOSION_FRAME_SIZE / 2
-            ):
-                canvas.create_image(x, y, image=self.frames[index], tags="frame")
-
+            index = min(len(self.frames) - 1,
+                        int(explosion.age / cfg.EXPLOSION_LIFE * len(self.frames)))
+            frame = self.frames[index]
+            for x, y in self._copies(explosion.x, explosion.y, cfg.EXPLOSION_FRAME_SIZE / 2):
+                self.screen.blit(frame, frame.get_rect(center=(round(x), round(y))))
         self._hud(game)
         if game.state in ("ready", "over"):
             self._splash(game)
 
-    def _rock(self, rock: Asteroid) -> None:
-        """Нарисовать вращающийся контур астероида."""
+    def _rock(self, rock: Asteroid):
         for x, y in self._copies(rock.x, rock.y, rock.radius):
             points = []
             for index, scale in enumerate(rock.contour):
                 angle = rock.angle + tau * index / len(rock.contour)
                 radius = rock.radius * scale
-                points.extend((x + radius * cos(angle), y + radius * sin(angle)))
-            self.canvas.create_polygon(
-                points, fill="#23374a", outline="#93adc0",
-                width=2, tags="frame",
-            )
+                points.append((x + radius * cos(angle), y + radius * sin(angle)))
+            pygame.draw.polygon(self.screen, "#23374a", points)
+            pygame.draw.polygon(self.screen, "#93adc0", points, 2)
 
-    def _rocket(self, rocket: Body) -> None:
-        """Показать ракету ярким коротким штрихом."""
+    def _rocket(self, rocket: Body):
         for x, y in self._copies(rocket.x, rocket.y, 10):
             dx = rocket.vx / cfg.ROCKET_SPEED * 8
             dy = rocket.vy / cfg.ROCKET_SPEED * 8
-            self.canvas.create_line(
-                x - dx, y - dy, x, y, fill="#fbe39c", width=3, tags="frame",
-            )
+            pygame.draw.line(self.screen, "#fbe39c", (x - dx, y - dy), (x, y), 3)
 
-    def _ship(self, ship: Ship) -> None:
-        """Повернуть контур корабля и показать состояние двигателя."""
+    def _ship(self, ship: Ship):
         dx, dy = cos(ship.angle), sin(ship.angle)
         for x, y in self._copies(ship.x, ship.y, 29):
-            def points(shape: tuple[tuple[int, int], ...]) -> list[float]:
-                """Повернуть вершины из локальных координат корабля."""
-                return [
-                    value
-                    for a, b in shape
-                    for value in (x + a * dx - b * dy, y + a * dy + b * dx)
-                ]
-
+            def points(shape):
+                return [(x + a * dx - b * dy, y + a * dy + b * dx) for a, b in shape]
             if ship.shield > 0:
-                self.canvas.create_oval(
-                    x - 21, y - 21, x + 21, y + 21,
-                    outline="#667ea0", dash=(3, 3), tags="frame",
-                )
+                pygame.draw.circle(self.screen, "#667ea0", (round(x), round(y)), 21, 1)
             if ship.thrust:
-                self.canvas.create_polygon(
-                    points(((-8, -5), (-26, 0), (-8, 5))),
-                    fill="#ffae62", tags="frame",
-                )
-            self.canvas.create_polygon(
-                points(((cfg.NOSE, 0), (-11, -11), (-6, 0), (-11, 11))),
-                fill="#244760", outline="#a9f6ec", width=2, tags="frame",
-            )
+                pygame.draw.polygon(self.screen, "#ffae62",
+                                    points(((-8, -5), (-26, 0), (-8, 5))))
+            shape = points(((cfg.NOSE, 0), (-11, -11), (-6, 0), (-11, 11)))
+            pygame.draw.polygon(self.screen, "#244760", shape)
+            pygame.draw.polygon(self.screen, "#a9f6ec", shape, 2)
 
-    def _hud(self, game: Game) -> None:
-        """Показать текущий счёт, запас жизней и управление."""
-        canvas = self.canvas
-        canvas.create_rectangle(18, 16, cfg.WIDTH - 18, 56, fill="#101e30",
-                                outline="#31485f", tags="frame")
-        for x, text in [(92, f"ОЧКИ  {game.score}"),
-                        (cfg.WIDTH - 99, f"ЖИЗНИ  {game.lives}")]:
-            canvas.create_text(x, 36, text=text, fill="#a9f6ec",
-                               font=("Segoe UI", 13, "bold"), tags="frame")
-        canvas.create_text(
-            cfg.WIDTH / 2, 36, text="← →  Поворот     ↑  Тяга     Пробел  Огонь",
-            fill="#bdcddd", font=("Segoe UI", 11), tags="frame",
-        )
+    def _text(self, text, x, y, size, color, bold=False):
+        key = (size, bold)
+        if key not in self.fonts:
+            self.fonts[key] = pygame.font.SysFont("segoeui,dejavusans,arial", size, bold=bold)
+        image = self.fonts[key].render(text, True, color)
+        self.screen.blit(image, image.get_rect(center=(round(x), round(y))))
 
-    def _splash(self, game: Game) -> None:
-        """Показать центральную область старта или повторной игры."""
-        canvas = self.canvas
+    def _hud(self, game):
+        rect = pygame.Rect(18, 16, cfg.WIDTH - 36, 40)
+        pygame.draw.rect(self.screen, "#101e30", rect)
+        pygame.draw.rect(self.screen, "#31485f", rect, 1)
+        self._text(f"ОЧКИ  {game.score}", 92, 36, 18, "#a9f6ec", True)
+        self._text(f"ЖИЗНИ  {game.lives}", cfg.WIDTH - 99, 36, 18, "#a9f6ec", True)
+        self._text("← →  Поворот     ↑  Тяга     Пробел  Огонь",
+                   cfg.WIDTH / 2, 36, 15, "#bdcddd")
+
+    def _splash(self, game):
         x, y = cfg.WIDTH / 2, cfg.HEIGHT / 2
         finished = game.state == "over"
-        canvas.create_rectangle(
-            *self.splash_box(), fill="#142439", outline="#66969e",
-            width=2, tags="frame",
-        )
-        canvas.create_text(
-            x, y - 35, text="Раунд окончен" if finished else "Астероиды",
-            fill="#eefaff", font=("Segoe UI", 31, "bold"), tags="frame",
-        )
-        canvas.create_text(
-            x, y + 12,
-            text=f"Итоговый счёт: {game.score}" if finished else
-            "Управляйте кораблём и уничтожайте астероиды",
-            fill="#bdcddd", font=("Segoe UI", 11), tags="frame",
-        )
-        canvas.create_text(
-            x, y + 54,
-            text="Щёлкните, чтобы начать заново" if finished else
-            "Щёлкните здесь, чтобы начать",
-            fill="#a9f6ec", font=("Segoe UI", 12, "bold"), tags="frame",
-        )
-
+        rect = self.splash_box()
+        pygame.draw.rect(self.screen, "#142439", rect)
+        pygame.draw.rect(self.screen, "#66969e", rect, 2)
+        self._text("Раунд окончен" if finished else "Астероиды",
+                   x, y - 35, 40, "#eefaff", True)
+        self._text(f"Итоговый счёт: {game.score}" if finished else
+                   "Управляйте кораблём и уничтожайте астероиды",
+                   x, y + 12, 15, "#bdcddd")
+        self._text("Щёлкните, чтобы начать заново" if finished else
+                   "Щёлкните здесь, чтобы начать", x, y + 54, 17, "#a9f6ec", True)
